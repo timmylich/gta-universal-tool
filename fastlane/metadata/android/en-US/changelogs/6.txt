@@ -1,0 +1,1 @@
+Retexture works like on PC: each model shows the textures of its own TXD, other models do not change. Models (.dff) of the pack are installed too, new textures are added automatically. Fixed an error when leaving the Adapt screen during the analysis.

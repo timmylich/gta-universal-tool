@@ -8,7 +8,8 @@
     "check": "Check for updates",
     "failed": "Could not reach GitHub. Check your internet connection.",
     "latest": "No updates",
-    "latestText": "You have the latest version ({0})."
+    "latestText": "You have the latest version ({0}).",
+    "downloading": "Downloading the APK — progress is in the notification, then the installer opens"
   },
   "common": {
     "ok": "OK",
@@ -171,7 +172,7 @@
     "modeModels": "Models + textures",
     "modeRetex": "Retexture",
     "hint": "On PC every model has its own .txd; on mobile all textures live in shared caches (gta3 etc.) where equal names clash. Adaptation gives every texture a unique \"prefix_random\" name, writes the new names into the .dff and drops unused textures. Several models and .txd files can be adapted together: one .txd may serve many models; a texture is looked up in the .txd named like the model first, then in the others.",
-    "retexHint": "Only textures change; the game models stay the same. Every texture of a .txd goes where the game looks for it for that TXD (the cache stores one name from different TXDs as \"name_txd\" plus alias links). Works for whole-map retextures too: add the folder with unpacked .txd files.",
+    "retexHint": "The models and textures of the pack are installed the way they work on PC: every model shows what its own TXD holds (by the .ide files of the game), other models do not change. Works for whole-map retextures: add the folder with unpacked .txd and .dff files.",
     "dff": "Models .dff",
     "txd": "Textures .txd",
     "prefix": "Prefix",
@@ -185,12 +186,14 @@
     "done": "Done",
     "savedTo": "Files saved to {0}",
     "resultModels": "Models: {0}, unique textures: {1}",
-    "retexNone": "Not in any database",
-    "addMissing": "Add missing ones to a database",
-    "retexSkipped": "Skipped (not in any database)",
+    "retexModels": "Models that differ from the game: {0}",
+    "retexUnknown": "Models the game does not have, skipped",
+    "retexNone": "Not used by any game model",
+    "addMissing": "Add them to a database too",
+    "retexSkipped": "Skipped (no model uses them)",
     "addFolder": "Add folder",
     "clear": "Clear",
-    "noTxd": "No .txd files in this folder",
+    "noTxd": "No .txd or .dff files in this folder",
     "retexPlan": "Textures to write: {0}, of them separate copies for different TXDs: {1}. Shared links (alias): {2}.",
     "skipSame": "Skip unchanged",
     "skipSameHint": "Textures that are the same in the mod as in the game are not rewritten: faster and no quality loss."
@@ -247,6 +250,7 @@
     "errors": "Errors",
     "written": "Written",
     "unchanged": "Unchanged",
+    "models": "models",
     "aliases": "Links (alias)"
   },
   "guide": {

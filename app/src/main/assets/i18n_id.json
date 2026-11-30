@@ -8,7 +8,8 @@
     "check": "Periksa pembaruan",
     "failed": "Tidak bisa terhubung ke GitHub. Periksa koneksi internet.",
     "latest": "Tidak ada pembaruan",
-    "latestText": "Anda memakai versi terbaru ({0})."
+    "latestText": "Anda memakai versi terbaru ({0}).",
+    "downloading": "Mengunduh APK — progres ada di notifikasi, lalu penginstal terbuka"
   },
   "common": {
     "ok": "OK",
@@ -180,13 +181,15 @@
     "done": "Selesai",
     "savedTo": "File disimpan ke {0}",
     "resultModels": "Model: {0}, tekstur unik: {1}",
-    "retexNone": "Tidak ada di database mana pun",
-    "addMissing": "Tambahkan yang tidak ada ke database",
-    "retexSkipped": "Dilewati (tidak ada di database mana pun)",
-    "retexHint": "Hanya tekstur yang berubah; model game tetap. Setiap tekstur dari .txd ditaruh di tempat game mencarinya untuk TXD tersebut (cache menyimpan satu nama dari TXD berbeda sebagai \"nama_txd\" plus tautan alias). Juga cocok untuk retekstur seluruh peta: tambahkan folder berisi .txd yang sudah diekstrak.",
+    "retexModels": "Model yang berbeda dari game: {0}",
+    "retexUnknown": "Model tidak ada di game, dilewati",
+    "retexNone": "Tidak dipakai model game mana pun",
+    "addMissing": "Tambahkan juga ke database",
+    "retexSkipped": "Dilewati (tidak dipakai model mana pun)",
+    "retexHint": "Model dan tekstur paket dipasang seperti di PC: setiap model menampilkan isi TXD miliknya (menurut file .ide game), model lain tidak berubah. Cocok untuk retekstur seluruh peta: tambahkan folder berisi .txd dan .dff yang sudah diekstrak.",
     "addFolder": "Tambah folder",
     "clear": "Kosongkan",
-    "noTxd": "Tidak ada file .txd di folder ini",
+    "noTxd": "Tidak ada file .txd atau .dff di folder ini",
     "retexPlan": "Tekstur yang akan ditulis: {0}, di antaranya salinan terpisah untuk TXD berbeda: {1}. Tautan bersama (alias): {2}.",
     "skipSame": "Lewati yang tidak berubah",
     "skipSameHint": "Tekstur yang di mod sama dengan di game tidak ditulis ulang: lebih cepat dan tanpa penurunan kualitas."
@@ -243,6 +246,7 @@
     "errors": "Kesalahan",
     "written": "Ditulis",
     "unchanged": "Tidak berubah",
+    "models": "model",
     "aliases": "Tautan (alias)"
   },
   "guide": {

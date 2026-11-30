@@ -40,6 +40,8 @@ class TexDb(val dir: File, val name: String) {
   var header = ""
   val entries = ArrayList<Entry>()
   private val byName = HashMap<String, Entry>()
+  private val byExact = HashMap<String, Entry>()
+  private val ids by lazy { entries.filter { it.offset >= 0 }.map { it.flags and 0xffff }.toHashSet() }
   var datSize = 0L
   /** Bytes in .dat not referenced by any entry (reclaimed by [compact]). */
   val wasted: Long get() = datSize - entries.filter { it.offset >= 0 }.sumOf { entrySize(it) }
@@ -74,14 +76,19 @@ class TexDb(val dir: File, val name: String) {
           }
         }
         entries += e
-        byName.putIfAbsent(e.name.lowercase(), e)
+        register(e)
       }
     }
   }
 
   private fun entrySize(e: Entry) = sizes[e.offset] ?: 0L
 
-  fun find(name: String) = byName[name.lowercase()]
+  private fun register(e: Entry) { byName.putIfAbsent(e.name.lowercase(), e); byExact.putIfAbsent(e.name, e) }
+
+  /** Exact spelling first (the game compares names case-sensitively), then any case. */
+  fun find(name: String) = byExact[name] ?: byName[name.lowercase()]
+
+  fun exact(name: String) = byExact[name]
 
   /** Raw entry bytes from .dat (header + data). */
   fun readRaw(e: Entry): ByteArray {
@@ -116,6 +123,8 @@ class TexDb(val dir: File, val name: String) {
     val keepOldAttrs: Boolean = true,
     /** Entry whose attributes a new texture (or a replaced alias) inherits, e.g. the copy it splits from. */
     val like: Entry? = null,
+    /** Match the name case-sensitively: another spelling is another texture. */
+    val exact: Boolean = false,
   )
 
   /**
@@ -124,7 +133,7 @@ class TexDb(val dir: File, val name: String) {
    */
   fun put(texName: String, img: Image, opt: PutOptions, srcCrc: Int = 0): Boolean {
     require(texName.isNotEmpty() && texName.length <= 64 && !texName.contains('"')) { "bad texture name: $texName" }
-    val old = find(texName)
+    val old = if (opt.exact) exact(texName) else find(texName)
     val id = old?.takeIf { it.offset >= 0 }?.let { it.flags and 0xffff } ?: freeId()
     val main = encodeEntry(img, opt.format, opt.mips, opt.rle, id)
     val thumbImg = Image(8, 8, Pixels.resize(img.px, img.w, img.h, 8, 8))
@@ -138,7 +147,7 @@ class TexDb(val dir: File, val name: String) {
     val src = if (old != null && old.offset >= 0) old else opt.like ?: old
     if (src != null && opt.keepOldAttrs) for ((k, v) in src.attrs()) if (k !in attrs && k !in opt.attrs && k != "affiliate" && k != "format") attrs[k] = v
     for ((k, v) in opt.attrs) if (v.isNotEmpty() && v != "0") attrs[k] = v
-    val e = old ?: Entry(texName, "", -1, null).also { entries += it; byName[texName.lowercase()] = it }
+    val e = old ?: Entry(texName, "", -1, null).also { entries += it; register(it) }
     e.line = "\"${e.name}\"" + attrs.entries.joinToString("") { " ${it.key}=${it.value}" }
     e.offset = off; e.thumb = thumb
     e.flags = (opt.format.code shl 16) or id; e.width = img.w; e.height = img.h; e.mips = opt.mips
@@ -147,11 +156,27 @@ class TexDb(val dir: File, val name: String) {
   }
 
   /** Makes [name] an alias of [target] (no data of its own), adding the line when it does not exist. */
-  fun alias(name: String, target: String) {
+  fun alias(name: String, target: String, exact: Boolean = false) {
     require(name.isNotEmpty() && name.length <= 64 && !name.contains('"')) { "bad texture name: $name" }
-    val e = find(name) ?: Entry(name, "", -1, null).also { entries += it; byName[name.lowercase()] = it }
+    val e = (if (exact) exact(name) else find(name)) ?: Entry(name, "", -1, null).also { entries += it; register(it) }
     e.line = "\"${e.name}\" \"affiliate=$target\""
     e.offset = -1; e.thumb = null; e.width = 0; e.height = 0; e.flags = 0; e.mips = false
+    dirty = true
+  }
+
+  /** Gives the data of [from] to the alias [to]; [from] must be written (or made an alias) afterwards. */
+  fun handOver(from: Entry, to: Entry) {
+    to.line = "\"${to.name}\"" + from.attrs().entries.joinToString("") { " ${it.key}=${it.value}" }
+    to.offset = from.offset; to.thumb = from.thumb; to.flags = from.flags
+    to.width = from.width; to.height = from.height; to.mips = from.mips
+    from.offset = -1; from.thumb = null
+    dirty = true
+  }
+
+  /** Makes the game look for TXD-specific copies of [e] ("<name>_<txd>"). */
+  fun setSibling(e: Entry) {
+    if (e.attrs()["hassibling"] == "1") return
+    e.line = e.line.replace(Regex(" hassibling=\\S*"), "") + " hassibling=1"
     dirty = true
   }
 
@@ -165,8 +190,8 @@ class TexDb(val dir: File, val name: String) {
 
   fun remove(e: Entry) {
     entries.remove(e)
-    byName.remove(e.name.lowercase())
-    entries.firstOrNull { it.name.equals(e.name, true) }?.let { byName[it.name.lowercase()] = it }
+    byName.remove(e.name.lowercase()); byExact.remove(e.name)
+    for (o in entries) if (o.name.equals(e.name, true)) register(o)
     dirty = true
   }
 
@@ -216,13 +241,14 @@ class TexDb(val dir: File, val name: String) {
   }
 
   private fun freeId(): Int {
-    val used = entries.filter { it.offset >= 0 }.map { it.flags and 0xffff }.toHashSet()
     val r = java.util.Random()
-    repeat(100000) { val v = r.nextInt(0x10000); if (v !in used) return v }
+    repeat(100000) { val v = r.nextInt(0x10000); if (ids.add(v)) return v }
     return r.nextInt(0x10000)
   }
 
   companion object {
+    private val TOKEN = Regex("\"[^\"]*\"|\\S+")
+
     fun nameOf(line: String): String {
       if (!line.startsWith('"')) return line.substringBefore(' ')
       val end = line.indexOf('"', 1)
@@ -232,8 +258,9 @@ class TexDb(val dir: File, val name: String) {
     fun parseAttrs(line: String): LinkedHashMap<String, String> {
       val out = LinkedHashMap<String, String>()
       val end = if (line.startsWith('"')) line.indexOf('"', 1) + 1 else line.indexOf(' ').let { if (it < 0) line.length else it }
-      for (tok in line.substring(end).split(' ')) {
-        val t = tok.trim('"')
+      // Quoted tokens may hold spaces: "ads003 copy" "affiliate=ads00 copy".
+      for (m in TOKEN.findAll(line, end)) {
+        val t = m.value.trim('"')
         val eq = t.indexOf('=')
         if (eq > 0) out[t.substring(0, eq)] = t.substring(eq + 1)
       }

@@ -1,23 +1,19 @@
 package io.github.timmylich.gtatool.core
 
 /**
- * Plans a retexture (PC .txd files → mobile texture databases) that keeps per-TXD differences.
+ * Plans a retexture (PC .txd files → mobile texture databases) so that every model shows what it would show on PC.
  *
- * How the mobile caches store PC textures: all TXDs are merged into one database, so a name used by
- * several TXDs with different pictures is stored once per TXD as "<name>_<txd>" (e.g. des_dirt1_cs_mountain),
- * and TXDs with the same picture are aliases to one stored copy ("des_dirt1_cs_town" "affiliate=des_dirt1_cs_mountain").
- * The game looks up "<name>_<txd>" first, then "<name>". Writing only "<name>" (the old retexture mode) leaves
- * every "<name>_<txd>" texture unchanged.
+ * The game's lookup (TextureDatabaseRuntime::GetTexture in libGTASA.so), names compared case-sensitively:
+ *  1. "<name>" in the registered databases, following "affiliate=" aliases;
+ *  2. "<name>_<TXD of the model, as written in the .ide>", but only when the entry found in step 1, or an alias target
+ *     of it, has hassibling=1.
+ * So a TXD-specific copy needs the flag on the plain entry, and a plain entry is shared by every TXD without a copy.
  *
- * The plan for each database:
- *  - every PC texture finds its lookup entry ("<name>_<txd>" if present, else "<name>") and the stored copy
- *    that entry resolves to through aliases;
- *  - textures that resolve to the same stored copy are grouped by picture: the main picture (the one whose
- *    lookup entry is the stored copy itself, else the most common one) overwrites the stored copy, so all its
- *    aliases follow; every other picture gets its own "<name>_<txd>" entry, and TXDs sharing that picture
- *    become aliases of it (no duplicate data);
- *  - textures no database has are added to [fallback] as "<name>" (or "<name>_<txd>" when the name is taken by
- *    a different picture), or reported as missing.
+ * On PC a model takes a texture from its TXD, then from the parent TXDs. The plan covers these (TXD, texture) pairs:
+ *  - the plain entry is overwritten only when every model that references the texture uses a TXD of the pack;
+ *    otherwise it keeps its picture and each TXD of the pack gets its own "<name>_<txd>" copy;
+ *  - TXDs sharing a picture share one copy through aliases;
+ *  - entries outside the plan that resolve through an overwritten one keep their picture ([Plan.prepare]).
  */
 object Retex {
   /** One texture of the pack: [txd] is the TXD name without extension, [hash] identifies the picture. */
@@ -26,73 +22,148 @@ object Retex {
   }
 
   /** Write [item]'s picture as [target] into [db]; [like] is the entry whose attributes and size a new entry inherits. */
-  class Write(val db: TexDb, val target: String, val item: Item, val like: TexDb.Entry?)
+  class Write(val db: TexDb, val target: String, val item: Item, val like: TexDb.Entry?, val plain: String)
 
   class Alias(val db: TexDb, val name: String, val target: String)
 
-  class Plan(val writes: List<Write>, val aliases: List<Alias>, val missing: List<Item>) {
-    /** Texture names that got a TXD-specific copy because TXDs disagree. */
-    val split get() = writes.filter { it.like != null && !it.target.equals(it.like.name, true) }.size
+  /** [prepare], then write every [writes] (exact names), then [finish]. */
+  class Plan(val writes: List<Write>, val aliases: List<Alias>, val missing: List<Item>, private val flags: Set<Pair<TexDb, String>>) {
+    /** TXD-specific copies. */
+    val split get() = writes.count { it.target != it.plain }
+    val dbs: Set<TexDb> get() = (writes.map { it.db } + aliases.map { it.db }).toSet()
+    // Overwritten entry → the entry that took over its data.
+    private val moved = HashMap<TexDb.Entry, TexDb.Entry>()
+    private val keepFlag = ArrayList<Pair<TexDb, TexDb.Entry>>()
+
+    /**
+     * Names outside the plan that resolve through an entry of the plan are detached from it and keep their picture.
+     * The old data is handed over, not copied, so the database does not grow.
+     */
+    fun prepare() {
+      for (db in dbs) {
+        val ops = (writes.filter { it.db === db }.map { it.target } + aliases.filter { it.db === db }.map { it.name }).toHashSet()
+        // What made an entry's copies readable may have been the flag of its alias target.
+        for (e in db.entries) if (flagged(db, e) && e.attrs()["hassibling"] != "1") keepFlag += db to e
+        val detach = ArrayList<Pair<TexDb.Entry, TexDb.Entry>>()
+        for (e in db.entries) if (e.name !in ops && e.offset < 0) {
+          val links = chain(db, e)
+          if (links.last().offset >= 0 && links.any { it.name in ops }) detach += e to links.last()
+        }
+        for ((e, stored) in detach) {
+          val heir = if (stored.name in ops) moved[stored] else stored
+          if (heir != null) db.alias(e.name, heir.name, exact = true)
+          else { db.handOver(stored, e); moved[stored] = e }
+        }
+      }
+    }
+
+    /** [failed] are the writes that did not happen. */
+    fun finish(failed: Set<Write> = emptySet()) {
+      val bad = failed.map { it.db to it.target }.toSet()
+      for ((db, t) in bad) db.exact(t)?.let { e -> moved[e]?.let { db.alias(t, it.name, exact = true) } }
+      for (a in aliases) if ((a.db to a.target) !in bad) a.db.alias(a.name, a.target, exact = true)
+      for ((db, e) in keepFlag) if (db in dbs) db.setSibling(e)
+      for ((db, n) in flags) db.exact(n)?.let(db::setSibling)
+    }
   }
 
   private const val MAX_HOPS = 8
 
+  /** [e] and every entry its aliases lead to; the last one has the data unless the chain is broken. */
+  private fun chain(db: TexDb, e: TexDb.Entry): List<TexDb.Entry> {
+    val out = arrayListOf(e)
+    while (out.last().offset < 0 && out.size <= MAX_HOPS) out += db.find(out.last().attrs()["affiliate"] ?: break) ?: break
+    return out
+  }
+
+  private fun flagged(db: TexDb, e: TexDb.Entry) = chain(db, e).any { it.attrs()["hassibling"] == "1" }
+
   /** Follows aliases from [name] to the entry that has data (null when the chain is broken or too long). */
-  fun resolve(db: TexDb, name: String): TexDb.Entry? {
-    var e = db.find(name) ?: return null
-    repeat(MAX_HOPS) {
-      if (e.offset >= 0) return e
-      val next = e.attrs()["affiliate"] ?: return null
-      e = db.find(next) ?: return null
-    }
-    return null
+  fun resolve(db: TexDb, name: String): TexDb.Entry? = db.find(name)?.let { chain(db, it).last() }?.takeIf { it.offset >= 0 }
+
+  /** The entries of [db] that models reach by [tex]: a database can hold several spellings as different textures. */
+  private fun plains(db: TexDb, game: GameModels, tex: String): List<TexDb.Entry> =
+    game.texSpellings(tex).mapNotNull { db.exact(it) }.ifEmpty { listOfNotNull(db.find(tex)) }
+
+  /** The stored texture a model with [txd] shows for [name], by the game's rules. */
+  fun shown(db: TexDb, game: GameModels, txd: String, name: String): TexDb.Entry? {
+    val plain = plains(db, game, name).firstOrNull() ?: return null
+    val copy = if (flagged(db, plain)) game.spellings(txd).firstNotNullOfOrNull { db.exact("${plain.name}_$it") } else null
+    return chain(db, copy ?: plain).last().takeIf { it.offset >= 0 }
   }
 
-  private fun lookup(db: TexDb, it: Item): String? = "${it.name}_${it.txd}".let { v -> if (db.find(v) != null) v else null } ?: it.name.takeIf { db.find(it) != null }
+  /**
+   * "txd/texture" (lowercase) → the TXD and the pack texture this pair shows on PC. Besides the TXDs of the pack these
+   * are the TXDs that inherit the texture from one of them.
+   */
+  fun contexts(dbs: List<TexDb>, items: List<Item>, game: GameModels): Map<String, Pair<String, Item>> {
+    val out = LinkedHashMap<String, Pair<String, Item>>()
+    for (i in items) out.putIfAbsent(i.key, i.txd to i)
+    val packTxds = items.map { it.txd.lowercase() }.toHashSet()
+    for (i in items) {
+      val used = game.users(i.name)
+      fun inherit(txd: String, depth: Int) {
+        if (depth < MAX_HOPS) for (c in game.children(txd)) {
+          val k = "$c/${i.name.lowercase()}"
+          if (k in out) continue
+          if (c !in packTxds && dbs.any { it.find("${i.name}_$c") != null }) continue // the TXD has its own picture
+          if (c in used) out[k] = c to i
+          inherit(c, depth + 1)
+        }
+      }
+      inherit(i.txd, 0)
+    }
+    return out
+  }
 
-  fun plan(dbs: List<TexDb>, items: List<Item>, fallback: TexDb?): Plan {
+  /**
+   * [addTo]: database for textures no database has, when a model uses them; with [addUnused] also the ones no known
+   * model references (they may be applied by scripts). The rest is reported as missing.
+   * [skip]: keys of items the game already shows; their TXDs keep what they have.
+   */
+  fun plan(dbs: List<TexDb>, items: List<Item>, game: GameModels, addTo: TexDb?, addUnused: Boolean = false, skip: Set<String> = emptySet()): Plan {
     val writes = ArrayList<Write>(); val aliases = ArrayList<Alias>(); val missing = ArrayList<Item>()
-    // (db, stored copy) → (item, its lookup name)
-    val groups = LinkedHashMap<Pair<TexDb, String>, MutableList<Pair<Item, String>>>()
-    val unplaced = ArrayList<Item>()
-    for (it in items.distinctBy { it.key }) {
-      var placed = false
-      for (db in dbs) {
-        val l = lookup(db, it) ?: continue
-        val stored = resolve(db, l) ?: continue
-        groups.getOrPut(db to stored.name) { ArrayList() } += it to l
-        placed = true
-      }
-      if (!placed) unplaced += it
-    }
-    for ((k, members) in groups) {
-      val (db, stored) = k
-      val like = db.find(stored)
-      val clusters = members.groupBy { it.first.hash }.values.sortedByDescending { it.size }
-      val owner = clusters.filter { c -> c.any { it.second.equals(stored, true) } }.maxByOrNull { it.size } ?: clusters.first()
-      writes += Write(db, stored, owner.first().first, like)
-      for (c in clusters) if (c !== owner) {
-        val names = c.map { (it, l) -> if (l.equals(it.name, true)) "${it.name}_${it.txd}" else l }
-        writes += Write(db, names.first(), c.first().first, like)
-        for (n in names.drop(1)) aliases += Alias(db, n, names.first())
+    val flags = LinkedHashSet<Pair<TexDb, String>>()
+    fun place(db: TexDb, plain: String, members: List<Pair<String, Item>>, overwrite: Boolean) {
+      val clusters = members.groupBy { it.second.hash }.values.sortedByDescending { it.size }
+      for ((i, c) in clusters.withIndex()) {
+        val names = c.flatMap { (t, _) -> game.spellings(t).map { "${plain}_$it" } }.distinct()
+        val like = resolve(db, plain)
+        if (i == 0 && overwrite) {
+          writes += Write(db, plain, c[0].second, like, plain)
+          for (n in names) if (db.exact(n) != null) aliases += Alias(db, n, plain)
+        } else {
+          writes += Write(db, names[0], c[0].second, db.exact(names[0])?.let { resolve(db, it.name) } ?: like, plain)
+          for (n in names.drop(1)) aliases += Alias(db, n, names[0])
+          flags += db to plain
+        }
       }
     }
-    if (fallback == null) missing += unplaced
-    else for ((_, c) in unplaced.groupBy { it.name.lowercase() }) {
-      // shortcut: the name may already be taken in the fallback by an unrelated texture; then it is replaced, as before.
-      val byPic = c.groupBy { it.hash }.values.sortedByDescending { it.size }
-      writes += Write(fallback, byPic.first().first().name, byPic.first().first(), null)
-      for (p in byPic.drop(1)) {
-        val names = p.map { "${it.name}_${it.txd}" }
-        writes += Write(fallback, names.first(), p.first(), null)
-        for (n in names.drop(1)) aliases += Alias(fallback, n, names.first())
-      }
+    for ((tex, list) in contexts(dbs, items, game).filterValues { it.second.key !in skip }.entries.groupBy({ it.key.substringAfter('/') }, { it.value })) {
+      val users = game.users(tex)
+      val found = dbs.filter { it.find(tex) != null }
+      val all = list.map { it.first.lowercase() }.toSet().containsAll(users)
+      for (db in found) for (e in plains(db, game, tex)) place(db, e.name, list, all)
+      if (found.isNotEmpty()) continue
+      val add = if (addTo == null) emptyList() else if (addUnused) list else list.filter { it.first.lowercase() in users }
+      if (add.isNotEmpty()) for (n in game.texSpellings(list[0].second.name)) place(addTo!!, n, add, true)
+      missing += (list - add.toSet()).map { it.second }
     }
-    return Plan(writes, aliases, missing)
+    return Plan(writes, aliases, missing.distinctBy { it.key }, flags)
   }
+
+  /** Spells texture references the way the databases do: PC ignores case, the mobile game does not. */
+  fun fixCase(dff: ByteArray, dbs: List<TexDb>): ByteArray =
+    Rw.renameDff(dff) { n -> if (dbs.any { it.exact(n) != null }) null else dbs.firstNotNullOfOrNull { it.find(n)?.name } }
 
   /** Picture hash for grouping identical textures across TXDs. */
   fun hash(t: Rw.Tex): Long = (t.w.toLong() shl 48) xor (t.h.toLong() shl 32) xor (t.px.contentHashCode().toLong() and 0xffffffffL)
+
+  /** [t] looks like what models with [txd] already show for it, in every database that has it. */
+  fun unchanged(dbs: List<TexDb>, game: GameModels, txd: String, t: Rw.Tex): Boolean {
+    val found = dbs.filter { it.find(t.name) != null }
+    return found.isNotEmpty() && found.all { db -> shown(db, game, txd, t.name)?.let { same(db, it, t.px, t.w, t.h) } ?: false }
+  }
 
   /**
    * True when [px] looks like the stored texture [e] (same picture, allowing for DXT loss), compared at about

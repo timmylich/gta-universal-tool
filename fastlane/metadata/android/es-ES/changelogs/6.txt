@@ -1,0 +1,1 @@
+La retextura funciona como en PC: cada modelo muestra las texturas de su TXD y los demás no cambian. También se instalan los modelos (.dff) del paquete y las texturas nuevas se añaden solas. Corregido un error al salir de la pantalla de adaptación durante el análisis.

@@ -2,7 +2,7 @@
  * PC mods → mobile.
  * Models mode: several .dff and .txd at once (one .txd may serve many models); textures get unique
  * "prefix_random" names, models are rewritten, unused textures dropped; optional import into a texdb and an IMG.
- * Retexture mode: only .txd; textures replace the ones with the same names wherever they are in the databases.
+ * Retexture mode: .txd and .dff of a pack; every model ends up with what it would show on PC (core/Retex.kt).
  */
 package io.github.timmylich.gtatool.screens
 
@@ -112,16 +112,20 @@ fun Adapt() {
   var models by remember { mutableStateOf<AdaptInfo?>(null) }
   var retex by remember { mutableStateOf<RetexInfo?>(null) }
   var analyzing by remember { mutableStateOf(false) }
-  val fallback = if (addMissing) dbPath else null
-  LaunchedEffect(mode, dffs, txds, fallback) {
+  LaunchedEffect(mode, dffs, txds, dbPath, addMissing) {
     models = null
     retex = null
-    if (txds.isEmpty() || (mode == "models" && dffs.isEmpty())) return@LaunchedEffect
-    analyzing = true
-    runCatching {
-      withContext(Dispatchers.IO) { if (mode == "models") models = Gta.adaptAnalyze(dffs, txds) else retex = Gta.retexAnalyze(gameDir, txds, fallback) }
-    }.onFailure { alert(currentDict["common.error"], it.message ?: it.toString()) }
     analyzing = false
+    if (if (mode == "models") txds.isEmpty() || dffs.isEmpty() else txds.isEmpty() && dffs.isEmpty()) return@LaunchedEffect
+    analyzing = true
+    // Leaving the screen or changing the inputs cancels here: withContext throws, so no dialog and no stale result.
+    val r = withContext(Dispatchers.IO) {
+      runCatching { if (mode == "models") Gta.adaptAnalyze(dffs, txds) else Gta.retexAnalyze(gameDir, txds, dffs, dbPath, addMissing) }
+    }
+    analyzing = false
+    r.onFailure { alert(currentDict["common.error"], it.message ?: it.toString()) }
+    models = r.getOrNull() as? AdaptInfo
+    retex = r.getOrNull() as? RetexInfo
   }
 
   val addDffs = {
@@ -134,12 +138,14 @@ fun Adapt() {
     }
   }
   val addTxds = { act { pickFiles(listOf(".txd"), multi = true)?.let { txds = (txds + it).distinct() } } }
-  // Whole-map packs: every .txd inside a folder (an unpacked gta3.img), subfolders included.
-  val addTxdDir = {
+  // Whole-map packs: every .txd and .dff inside a folder (an unpacked gta3.img), subfolders included.
+  val addDir = {
     act {
       val dir = pickDir() ?: return@act
-      val found = withContext(Dispatchers.IO) { File(dir).walkTopDown().filter { it.isFile && it.name.endsWith(".txd", true) }.map { it.path }.toList() }
-      if (found.isEmpty()) alert(currentDict["adapt.noTxd"]) else txds = (txds + found).distinct()
+      val found = withContext(Dispatchers.IO) { File(dir).walkTopDown().filter { it.isFile && (it.name.endsWith(".txd", true) || it.name.endsWith(".dff", true)) }.map { it.path }.toList() }
+      val (t, m) = found.partition { it.endsWith(".txd", true) }
+      if (found.isEmpty()) alert(currentDict["adapt.noTxd"])
+      txds = (txds + t).distinct(); dffs = (dffs + m).distinct()
     }
   }
   val setOpt = { v: io.github.timmylich.gtatool.data.ImportOptions -> o = v; saveImportOptions(v) }
@@ -159,9 +165,9 @@ fun Adapt() {
   val goRetex = {
     act {
       val d = currentDict
-      val r = work { Gta.retexRun(gameDir, txds, o, fallback, skipSame) } ?: return@act
+      val r = work { Gta.retexRun(gameDir, txds, dffs, o, dbPath, addMissing, skipSame) } ?: return@act
       Changes.bump()
-      val msg = d.result(Triple("written", r.written, true), Triple("unchanged", r.unchanged, false), Triple("aliases", r.aliases, false), Triple("skipped", r.missing.size, false), Triple("errors", r.failed.size, false)) +
+      val msg = d.result(Triple("written", r.written, true), Triple("unchanged", r.unchanged, false), Triple("models", r.models, false), Triple("aliases", r.aliases, false), Triple("skipped", r.missing.size, false), Triple("errors", r.failed.size, false)) +
         (if (r.missing.isNotEmpty()) "\n\n${d["adapt.retexSkipped"]}: ${r.missing.take(50).joinToString(", ")}" + (if (r.missing.size > 50) " … +${r.missing.size - 50}" else "") else "")
       alert(d["adapt.done"], withFailures(msg, r.failed))
     }
@@ -170,7 +176,7 @@ fun Adapt() {
   val dbPicker = @Composable {
     Labeled("texdb") { Segmented(dbPath, dbs.map { it.path to it.name }) { db = it } }
   }
-  val canRun = !analyzing && if (mode == "models") (models?.textures ?: 0) > 0 else (retex?.writes ?: 0) > 0
+  val canRun = !analyzing && if (mode == "models") (models?.textures ?: 0) > 0 else retex.let { it != null && it.writes + it.models > 0 }
 
   Screen(L["adapt.title"], bottom = {
     Button(if (mode == "models") L["adapt.run"] else L["adapt.runRetex"], Modifier.fillMaxWidth(), enabled = canRun, onClick = if (mode == "models") goModels else goRetex)
@@ -178,14 +184,12 @@ fun Adapt() {
     Segmented(mode, listOf("models" to L["adapt.modeModels"], "retex" to L["adapt.modeRetex"])) { mode = it }
     T(if (mode == "models") L["adapt.hint"] else L["adapt.retexHint"], dim = true, size = 13f)
     Card {
-      if (mode == "models") {
-        Files("filebox", L["adapt.dff"], dffs, addDffs) { f -> dffs = dffs - f }
-        Divider()
-      }
+      Files("filebox", L["adapt.dff"], dffs, addDffs) { f -> dffs = dffs - f }
+      Divider()
       Files("images", L["adapt.txd"], txds, addTxds) { f -> txds = txds - f }
       if (mode == "retex") Row(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(L["adapt.addFolder"], Modifier.weight(1f), "soft", "folder", small = true, onClick = addTxdDir)
-        if (txds.isNotEmpty()) Button(L["adapt.clear"], kind = "ghost", small = true) { txds = emptyList() }
+        Button(L["adapt.addFolder"], Modifier.weight(1f), "soft", "folder", small = true, onClick = addDir)
+        if (txds.isNotEmpty() || dffs.isNotEmpty()) Button(L["adapt.clear"], kind = "ghost", small = true) { txds = emptyList(); dffs = emptyList() }
       }
     }
     if (analyzing) Loading()
@@ -202,6 +206,8 @@ fun Adapt() {
     val rt = retex
     if (mode == "retex" && rt != null) Card(vertical = 6.dp) {
       T(L.t("adapt.retexPlan", rt.writes, rt.split, rt.aliases), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), size = 13.5f)
+      if (rt.models > 0) T(L.t("adapt.retexModels", rt.models), Modifier.padding(horizontal = 16.dp), size = 13.5f)
+      Lines(L["adapt.retexUnknown"], rt.unknownModels, c.warn)
       Lines(L["adapt.retexNone"], rt.missing, c.warn)
       if (rt.missing.isNotEmpty() || addMissing) {
         Toggle(L["adapt.addMissing"], addMissing) { addMissing = it }

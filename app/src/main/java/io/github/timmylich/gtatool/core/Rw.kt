@@ -11,12 +11,13 @@ import java.nio.ByteOrder
 object Rw {
   const val STRUCT = 0x01; const val STRING = 0x02; const val EXTENSION = 0x03; const val TEXTURE = 0x06
   const val MATERIAL = 0x07; const val MATLIST = 0x08; const val FRAMELIST = 0x0E; const val GEOMETRY = 0x0F
-  const val CLUMP = 0x10; const val ATOMIC = 0x14; const val TEXNATIVE = 0x15; const val TEXDICT = 0x16
+  const val CLUMP = 0x10; const val UVANIM = 0x2B; const val ATOMIC = 0x14; const val TEXNATIVE = 0x15; const val TEXDICT = 0x16
   const val GEOMLIST = 0x1A; const val MATFX = 0x120; const val SPECULAR = 0x253F2F6
   private val CONTAINERS = setOf(EXTENSION, TEXTURE, MATERIAL, MATLIST, FRAMELIST, GEOMETRY, CLUMP, ATOMIC, TEXNATIVE, TEXDICT, GEOMLIST)
 
+  /** [data] of a container is what follows its last child: mobile geometry declares less than its plugins take. */
   class Chunk(val type: Int, val version: Int, var data: ByteArray, val children: MutableList<Chunk>?) {
-    val size: Int get() = children?.sumOf { it.size + 12 } ?: data.size
+    val size: Int get() = (children?.sumOf { it.size + 12 } ?: 0) + data.size
   }
 
   fun parse(b: ByteArray, from: Int = 0, to: Int = b.size): MutableList<Chunk> {
@@ -27,8 +28,8 @@ object Rw {
       val type = bb.getInt(p); val size = bb.getInt(p + 4); val ver = bb.getInt(p + 8)
       if (size < 0 || p + 12 + size > to) break
       val body = p + 12
-      val kids = if (type in CONTAINERS) parse(b, body, body + size).takeIf { k -> k.sumOf { it.size + 12 } == size } else null
-      out += Chunk(type, ver, if (kids == null) b.copyOfRange(body, body + size) else ByteArray(0), kids)
+      val kids = if (type in CONTAINERS) parse(b, body, body + size) else null
+      out += Chunk(type, ver, b.copyOfRange(body + (kids?.sumOf { it.size + 12 } ?: 0), body + size), kids)
       p = body + size
     }
     return out
@@ -39,17 +40,25 @@ object Rw {
     fun w(c: Chunk) {
       val h = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).putInt(c.type).putInt(c.size).putInt(c.version)
       o.write(h.array())
-      if (c.children != null) c.children.forEach(::w) else o.write(c.data)
+      c.children?.forEach(::w)
+      o.write(c.data)
     }
     chunks.forEach(::w)
     return o.toByteArray()
   }
 
-  /** Size of the first top-level chunk incl. header (to trim IMG sector padding), or the whole array. */
+  /** Size of the file inside its IMG sector padding: the first top-level chunk, with the model after a UV animation. */
   fun streamLength(b: ByteArray): Int {
-    if (b.size < 12) return b.size
-    val s = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN).getInt(4)
-    return if (s in 0..(b.size - 12)) s + 12 else b.size
+    val bb = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
+    var p = 0
+    while (p + 12 <= b.size) {
+      val s = bb.getInt(p + 4)
+      if (s !in 0..(b.size - p - 12)) return b.size
+      val type = bb.getInt(p)
+      p += s + 12
+      if (type != UVANIM) return p
+    }
+    return b.size
   }
 
   private fun cstr(d: ByteArray, off: Int = 0, max: Int = d.size - off): String {
@@ -73,6 +82,15 @@ object Rw {
     val names = LinkedHashSet<String>()
     renameDff(dff) { names += it; null }
     return names
+  }
+
+  /** Like [dffTextures] for models of the game: also reads files whose declared size is larger than the file. */
+  fun gameTextures(dff: ByteArray): Set<String> {
+    if (dff.size < 12) return emptySet()
+    val b = ByteBuffer.wrap(dff).order(ByteOrder.LITTLE_ENDIAN)
+    if (b.getInt(0) != CLUMP || b.getInt(4) <= dff.size - 12) return dffTextures(dff)
+    b.putInt(4, dff.size - 12)
+    return dffTextures(dff)
   }
 
   /**

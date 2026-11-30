@@ -10,6 +10,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Environment
 import io.github.timmylich.gtatool.core.Adapter
+import io.github.timmylich.gtatool.core.GameModels
 import io.github.timmylich.gtatool.core.ImgArchive
 import io.github.timmylich.gtatool.core.OswArchive
 import io.github.timmylich.gtatool.core.Pixels
@@ -33,11 +34,14 @@ data class ModelInfo(val name: String, val found: List<String>, val missing: Lis
 data class AdaptInfo(val models: List<ModelInfo>, val unused: List<String>, val textures: Int)
 data class ModelResult(val name: String, val renamed: Map<String, String>, val missing: List<String>)
 data class AdaptResult(val models: List<ModelResult>, val textures: Int, val unused: List<String>, val imgAdded: List<String>)
-/** Retexture analysis: [writes] stored copies to replace, [split] TXD-specific copies to create, [missing] "name (txd)". */
-data class RetexInfo(val writes: Int, val split: Int, val aliases: Int, val missing: List<String>)
+/**
+ * Retexture analysis: [writes] textures to write, [split] TXD-specific copies among them, [missing] "name (txd)",
+ * [models] models that differ from the game's, [unknownModels] models the game does not have.
+ */
+data class RetexInfo(val writes: Int, val split: Int, val aliases: Int, val missing: List<String>, val models: Int, val unknownModels: List<String>)
 /** One backed-up game file, or a whole texdb (its 4 files) / audio pack (.osw + .idx) restored together. */
 data class BackupItem(val name: String, val original: String, val files: List<String>, val size: Long, val time: Long)
-data class RetexResult(val written: Int, val unchanged: Int, val aliases: Int, val missing: List<String>, val failed: List<String>)
+data class RetexResult(val written: Int, val unchanged: Int, val aliases: Int, val models: Int, val missing: List<String>, val failed: List<String>)
 
 /** Files of one texdb (dir/name.txt, dir/name.dxt.*), or an .osw with its .idx, are restored together. */
 internal fun backupUnit(f: File): String {
@@ -132,11 +136,11 @@ object Gta {
    * [like]: entry a new texture inherits attributes from. maxSize < 0 limits the texture to the size of the one it
    * replaces (or of [like]), so a retexture never makes the game heavier.
    */
-  private fun importOne(d: TexDb, img0: TexDb.Image, name: String, o: ImportOptions, srcCrc: Int, like: TexDb.Entry? = null): Boolean {
+  private fun importOne(d: TexDb, img0: TexDb.Image, name: String, o: ImportOptions, srcCrc: Int, like: TexDb.Entry? = null, exact: Boolean = false): Boolean {
     val alpha = Pixels.hasAlpha(img0.px)
     val fmt = if (o.format == "auto") (if (alpha) TexDb.Format.DXT5 else TexDb.Format.DXT1) else TexDb.Format.entries.first { it.label == o.format }
     val dxt = fmt == TexDb.Format.DXT1 || fmt == TexDb.Format.DXT5
-    val replaced = Retex.resolve(d, name) ?: like
+    val replaced = (if (exact) d.exact(name)?.let { Retex.resolve(d, it.name) } else Retex.resolve(d, name)) ?: like
     val limit = if (o.maxSize >= 0) o.maxSize else replaced?.let { maxOf(it.width, it.height) } ?: 0
     val img = fitSize(img0, limit, o.pot, dxt)
     // Replacing keeps the old texture's attributes; only explicit choices override them.
@@ -150,7 +154,7 @@ object Gta {
     if (o.camnorm) attrs["camnorm"] = "1"
     if (o.streammode) attrs["streammode"] = "1"
     o.extra.split(' ').filter { it.contains('=') }.forEach { attrs[it.substringBefore('=')] = it.substringAfter('=') }
-    return d.put(name, img, TexDb.PutOptions(fmt, o.mips, o.rle, attrs, like = like), srcCrc)
+    return d.put(name, img, TexDb.PutOptions(fmt, o.mips, o.rle, attrs, like = like, exact = exact), srcCrc)
   }
 
   private fun fileCrc(f: File): Int {
@@ -456,52 +460,111 @@ object Gta {
     return AdaptResult(r.models.map { ModelResult(it.name, it.renamed, it.missing) }, r.textures.size, r.unused, imgAdded)
   }
 
-  private fun retexPlan(gameDir: String, txds: List<String>, fallback: String?): Retex.Plan {
-    val items = txds.flatMap { p -> val txd = File(p).nameWithoutExtension; Rw.readTxd(File(p).readBytes()).map { Retex.Item(txd, it.name, Retex.hash(it)) } }
-    return Retex.plan(texdbsOf(gameDir), items, fallback?.let { db(it) })
+  private var gameModels: Pair<String, GameModels>? = null
+
+  /** The game's models and TXDs. Reading every model takes a while, so the result is kept until the archives change. */
+  private fun gameModels(gameDir: String): GameModels = synchronized(lock) {
+    val dir = File(gameDir)
+    val ides = GameModels.ideFiles(dir); val archives = GameModels.archives(dir)
+    val key = (ides + archives).joinToString { "${it.path}:${it.length()}:${it.lastModified()}" }
+    gameModels?.takeIf { it.first == key }?.let { return it.second }
+    val g = GameModels()
+    for (f in ides) g.addIde(f.readText(Charsets.ISO_8859_1))
+    for (f in archives) img(f.path).let { a ->
+      synchronized(a) { for (e in a.entries) if (e.name.endsWith(".dff", true)) g.addModel(e.name, a.read(e)) }
+    }
+    gameModels = key to g
+    g
   }
 
-  /** Retexture: what [retexRun] would do (see core/Retex.kt). */
-  fun retexAnalyze(gameDir: String, txds: List<String>, fallback: String?): RetexInfo {
-    val p = retexPlan(gameDir, txds, fallback)
-    return RetexInfo(p.writes.size, p.split, p.aliases.size, p.missing.map { "${it.name} (${it.txd})" })
+  /** Pack model → archives where the game has a different one (new models an .ide knows go to gta3.img). */
+  private fun retexModels(gameDir: String, dffs: List<String>, game: GameModels): Pair<Map<String, List<ImgArchive>>, List<String>> {
+    val archives = GameModels.archives(File(gameDir)).map { img(it.path) }
+    val put = LinkedHashMap<String, List<ImgArchive>>(); val unknown = ArrayList<String>()
+    for (p in dffs) {
+      val f = File(p)
+      val has = archives.filter { it.find(f.name) != null }
+      if (has.isEmpty()) {
+        val main = archives.firstOrNull { it.file.name.equals("gta3.img", true) }
+        if (main != null && game.knows(f.name)) put[p] = listOf(main) else unknown += f.name
+        continue
+      }
+      val new = f.readBytes().let { it.copyOf(Rw.streamLength(it)) }
+      val differ = has.filter { a -> synchronized(a) { a.read(a.find(f.name)!!) }.let { !it.copyOf(Rw.streamLength(it)).contentEquals(new) } }
+      if (differ.isNotEmpty()) put[p] = differ
+    }
+    return put to unknown
+  }
+
+  /** The same file may be in several folders of a pack. */
+  private fun distinctNames(files: List<String>) = files.distinctBy { File(it).name.lowercase() }
+
+  private fun forEachTex(txds: List<String>, f: (String, Rw.Tex) -> Unit) {
+    for (p in txds) for (t in Rw.readTxd(File(p).readBytes())) f(File(p).nameWithoutExtension, t)
+  }
+
+  private fun retexItems(txds: List<String>) = ArrayList<Retex.Item>().apply { forEachTex(txds) { txd, t -> add(Retex.Item(txd, t.name, Retex.hash(t))) } }
+
+  /** The game's models plus the pack's new ones, whose textures count as used too. */
+  private fun withPack(game: GameModels, models: Set<String>) { for (p in models) game.addModel(File(p).name, File(p).readBytes()) }
+
+  /** Retexture: what [retexRun] would do when it skips nothing (see core/Retex.kt). */
+  fun retexAnalyze(gameDir: String, txds0: List<String>, dffs0: List<String>, addTo: String?, addUnused: Boolean): RetexInfo {
+    val txds = distinctNames(txds0)
+    val game = gameModels(gameDir)
+    val (models, unknown) = retexModels(gameDir, distinctNames(dffs0), game)
+    withPack(game, models.keys)
+    val p = Retex.plan(texdbsOf(gameDir), retexItems(txds), game, addTo?.let { db(it) }, addUnused)
+    return RetexInfo(p.writes.size, p.split, p.aliases.size, p.missing.map { "${it.name} (${it.txd})" }, models.size, unknown)
   }
 
   /**
-   * Retexture: puts TXD textures into the databases keeping per-TXD differences (models stay untouched).
-   * With [skipSame], textures that look like what the game already has are not rewritten (whole-map packs
-   * usually ship every texture, most of them unchanged).
+   * Retexture: puts the textures of a pack into the databases and its models into the archives so that every model
+   * shows what it would show on PC. With [skipSame], textures that look like what the game already shows are not
+   * rewritten (whole-map packs usually ship every texture, most of them unchanged).
    */
-  fun retexRun(gameDir: String, txds: List<String>, o: ImportOptions, fallback: String?, skipSame: Boolean): RetexResult {
-    val plan = retexPlan(gameDir, txds, fallback)
+  fun retexRun(gameDir: String, txds0: List<String>, dffs0: List<String>, o: ImportOptions, addTo: String?, addUnused: Boolean, skipSame: Boolean): RetexResult {
+    val txds = distinctNames(txds0)
+    val dbs = texdbsOf(gameDir)
+    val game = gameModels(gameDir)
+    val (models, _) = retexModels(gameDir, distinctNames(dffs0), game)
+    withPack(game, models.keys)
+    val same = HashSet<String>()
+    val items = ArrayList<Retex.Item>()
+    forEachTex(txds) { txd, t ->
+      val i = Retex.Item(txd, t.name, Retex.hash(t))
+      items += i
+      if (skipSame && Retex.unchanged(dbs, game, txd, t)) same += i.key
+    }
+    val plan = Retex.plan(dbs, items, game, addTo?.let { db(it) }, addUnused, same)
     val byItem = plan.writes.groupBy { it.item.key }
-    var written = 0; var unchanged = 0
+    var written = 0; var modelsPut = 0
     val failed = ArrayList<String>()
-    val notCreated = HashSet<String>()
-    val touched = LinkedHashSet<TexDb>()
+    val pending = plan.writes.toMutableSet()
+    for (d in plan.dbs) { backupTexdb(d); ensureSpace(d.dir, txds.sumOf { File(it).length() }) }
     try {
-      for (p in txds) {
-        val txd = File(p).nameWithoutExtension
-        for (t in Rw.readTxd(File(p).readBytes())) for (w in byItem["${txd.lowercase()}/${t.name.lowercase()}"].orEmpty()) synchronized(w.db) {
+      plan.prepare()
+      forEachTex(txds) { txd, t ->
+        // A TXD can hold the same name twice; the first one counts, as in the plan.
+        for (w in byItem["${txd.lowercase()}/${t.name.lowercase()}"].orEmpty()) if (w in pending) synchronized(w.db) {
           try {
-            val cur = Retex.resolve(w.db, w.target) ?: w.like
-            if (skipSame && cur != null && Retex.same(w.db, cur, t.px, t.w, t.h)) {
-              unchanged++
-              if (w.db.find(w.target) == null) notCreated += "${w.db.name}/${w.target.lowercase()}"
-              return@synchronized
-            }
-            if (touched.add(w.db)) backupTexdb(w.db)
-            importOne(w.db, TexDb.Image(t.w, t.h, t.px), w.target, o, 0, w.like)
+            importOne(w.db, TexDb.Image(t.w, t.h, t.px), w.target, o, 0, w.like, exact = true)
+            pending -= w
             written++
           } catch (e: Exception) { failed += "${t.name} ($txd): ${e.message}" }
         }
       }
-      // An alias to a copy that was not created would break the texture; without it the name keeps resolving as before.
-      for (a in plan.aliases) if ("${a.db.name}/${a.target.lowercase()}" !in notCreated) synchronized(a.db) {
-        if (touched.add(a.db)) backupTexdb(a.db)
-        a.db.alias(a.name, a.target)
-      }
-    } finally { for (d in touched) synchronized(d) { d.commit() } }
-    return RetexResult(written, unchanged, plan.aliases.size, plan.missing.map { "${it.name} (${it.txd})" }, failed)
+    } finally {
+      plan.finish(pending)
+      for (d in plan.dbs) synchronized(d) { d.commit() }
+    }
+    for ((a, files) in models.flatMap { (p, l) -> l.map { it to p } }.groupBy({ it.first }, { it.second })) synchronized(a) {
+      backup(a.file)
+      ensureSpace(a.file.parentFile!!, files.sumOf { File(it).length() })
+      try {
+        for (p in files) try { a.put(File(p).name, Retex.fixCase(File(p).readBytes(), dbs)); modelsPut++ } catch (e: Exception) { failed += "${File(p).name}: ${e.message}" }
+      } finally { a.commit() }
+    }
+    return RetexResult(written, same.size, plan.aliases.size, modelsPut, plan.missing.map { "${it.name} (${it.txd})" }, failed)
   }
 }

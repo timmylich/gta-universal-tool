@@ -1,0 +1,1 @@
+Retekstur bekerja seperti di PC: setiap model menampilkan tekstur dari TXD-nya, model lain tidak berubah. Model (.dff) dari paket juga dipasang, tekstur baru ditambahkan otomatis. Memperbaiki galat saat keluar dari layar adaptasi ketika analisis berjalan.

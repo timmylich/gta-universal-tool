@@ -5,8 +5,16 @@
  */
 package io.github.timmylich.gtatool.screens
 
+import android.app.DownloadManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.widget.Toast
+import androidx.core.content.ContextCompat
 import io.github.timmylich.gtatool.BuildConfig
 import io.github.timmylich.gtatool.REPO_URL
 import io.github.timmylich.gtatool.data.Store
@@ -26,6 +34,31 @@ import java.net.URL
 private const val LATEST_API = "https://api.github.com/repos/timmylich/gta-universal-tool/releases/latest"
 private const val SNOOZE_MS = 3 * 24 * 60 * 60 * 1000L
 private var checked = false
+private const val APK_MIME = "application/vnd.android.package-archive"
+
+/**
+ * Downloads the APK with the system download manager (progress in the notification), then opens the installer.
+ * Handing the link to a browser instead left some browsers stuck at 100% on GitHub's redirect.
+ */
+private fun downloadApk(ctx: Context, url: String) {
+  val name = url.substringAfterLast('/')
+  val dm = ctx.getSystemService(DownloadManager::class.java)
+  val id = runCatching {
+    dm.enqueue(DownloadManager.Request(Uri.parse(url)).setTitle(name).setMimeType(APK_MIME)
+      .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+      .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name))
+  }.getOrElse { openUrl(ctx, url); return }
+  // The download provider sends this broadcast from its own app, so the receiver has to be exported.
+  ContextCompat.registerReceiver(ctx, object : BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) {
+      if (i.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1) != id) return
+      c.unregisterReceiver(this)
+      val uri = dm.getUriForDownloadedFile(id) ?: return // failed: the notification says so
+      runCatching { c.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, APK_MIME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
+    }
+  }, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE), ContextCompat.RECEIVER_EXPORTED)
+  Toast.makeText(ctx, currentDict["update.downloading"], Toast.LENGTH_LONG).show()
+}
 
 /** "v0.2.1" vs "0.2.0" → true. Non-numeric parts count as 0. */
 internal fun isNewer(tag: String, current: String): Boolean {
@@ -82,7 +115,7 @@ suspend fun checkForUpdate(ctx: Context, manual: Boolean = false) {
   }
   val apk = r.apk?.takeIf { it.startsWith("$REPO_URL/releases/download/") }
   alert(d["update.title"], d.t("update.text", r.tag.removePrefix("v"), BuildConfig.VERSION_NAME), listOfNotNull(
-    apk?.let { DialogButton(d["update.download"]) { openUrl(ctx, it) } },
+    apk?.let { DialogButton(d["update.download"]) { downloadApk(ctx, it) } },
     DialogButton(d["update.page"], if (apk == null) "default" else "soft") { openUrl(ctx, r.page) },
     DialogButton(d["update.later"], "cancel") { Store.update { copy(updateSnoozedUntil = System.currentTimeMillis() + SNOOZE_MS) } },
   ))

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.4
+
+- Update dialog: "Download APK" downloads with the system download manager (progress in the notification) and
+  opens the installer when done. Opening the link in a browser could hang at 100% on GitHub's redirect.
+- Retexture works like on PC: every model shows what its own TXD (or its parent) holds, models of other TXDs do not
+  change. The tool reads the .ide files and all game models to know which model takes a texture from which TXD, and
+  writes per-TXD copies the way the game really looks them up (`hassibling`, exact spelling). Before, part of the
+  copies were ignored by the game and shared textures changed on models outside the pack.
+- Retexture also installs the models (.dff) of the pack; models identical to the game's are skipped. Textures new in
+  the pack that a model uses are added automatically.
+- Textures of most mobile models were not recognised (non-standard chunk sizes); models with a UV animation lost
+  everything after it when adapted.
+- Adapt: leaving the screen or changing the files during the analysis no longer shows "The coroutine scope left the
+  composition".
+
 ## 0.2.3
 
 - The GitHub APK is now `GTA-Universal-Tool-vX-github.apk`, so it is listed before the `-store` one and the

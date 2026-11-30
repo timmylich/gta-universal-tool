@@ -8,7 +8,8 @@
     "check": "Buscar actualizaciones",
     "failed": "No se pudo conectar con GitHub. Comprueba la conexión a internet.",
     "latest": "No hay actualizaciones",
-    "latestText": "Tienes la última versión ({0})."
+    "latestText": "Tienes la última versión ({0}).",
+    "downloading": "Descargando el APK: el progreso está en la notificación y luego se abre el instalador"
   },
   "common": {
     "ok": "OK",
@@ -184,13 +185,15 @@
     "done": "Listo",
     "savedTo": "Archivos guardados en {0}",
     "resultModels": "Modelos: {0}, texturas únicas: {1}",
-    "retexNone": "No está en ninguna base",
-    "addMissing": "Añadir las que faltan a una base",
-    "retexSkipped": "Omitidas (no están en ninguna base)",
-    "retexHint": "Solo cambian las texturas; los modelos del juego quedan igual. Cada textura de un .txd va donde el juego la busca para ese TXD (la caché guarda un mismo nombre de distintos TXD como \"nombre_txd\" más enlaces alias). Sirve también para retexturizar todo el mapa: añade la carpeta con los .txd extraídos.",
+    "retexModels": "Modelos distintos de los del juego: {0}",
+    "retexUnknown": "Modelos que el juego no tiene, omitidos",
+    "retexNone": "Ningún modelo del juego las usa",
+    "addMissing": "Añadirlas también a una base",
+    "retexSkipped": "Omitidas (ningún modelo las usa)",
+    "retexHint": "Los modelos y texturas del pack se instalan como en PC: cada modelo muestra lo que hay en su TXD (según los .ide del juego) y los demás modelos no cambian. Sirve para retexturizar todo el mapa: añade la carpeta con los .txd y .dff extraídos.",
     "addFolder": "Añadir carpeta",
     "clear": "Vaciar",
-    "noTxd": "No hay archivos .txd en esta carpeta",
+    "noTxd": "No hay archivos .txd ni .dff en esta carpeta",
     "retexPlan": "Texturas a escribir: {0}, de ellas copias aparte para distintos TXD: {1}. Enlaces compartidos (alias): {2}.",
     "skipSame": "Omitir sin cambios",
     "skipSameHint": "Las texturas que en el mod son iguales que en el juego no se reescriben: más rápido y sin pérdida de calidad."
@@ -247,6 +250,7 @@
     "errors": "Errores",
     "written": "Escritas",
     "unchanged": "Sin cambios",
+    "models": "modelos",
     "aliases": "Enlaces (alias)"
   },
   "guide": {
