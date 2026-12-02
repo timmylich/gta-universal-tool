@@ -1,0 +1,1 @@
+La adaptación desde PC conserva las propiedades de las texturas: formato (DXT1, DXT5, RGBA8888...), niveles mip, alphamode, camnorm y otros atributos de la textura reemplazada, o el formato de la textura de PC en las nuevas.

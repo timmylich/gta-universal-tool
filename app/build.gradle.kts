@@ -16,8 +16,8 @@ android {
     minSdk = 26
     targetSdk = 36
     // Continues the React Native app's numbering, so it installs as an update.
-    versionCode = 6
-    versionName = "0.2.4"
+    versionCode = 7
+    versionName = "0.2.5"
   }
 
   // Optional local signing: keystore.properties (gitignored) with storeFile, storePassword,

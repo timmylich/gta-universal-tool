@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.5
+
+- Adapting from PC keeps the texture properties: a replaced texture keeps its format (DXT1, DXT5, RGBA8888, ...),
+  mip levels, alphamode, camnorm and its other attributes; a new one takes the format and mip levels of the PC
+  texture. The format changes only when the new picture has alpha it cannot hold (DXT1 with soft alpha → DXT5,
+  RGB565 with alpha → RGBA4444). Settings chosen explicitly in the import options still win.
+
 ## 0.2.4
 
 - Update dialog: "Download APK" downloads with the system download manager (progress in the notification) and

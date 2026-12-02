@@ -131,30 +131,28 @@ object Gta {
     return if (w == img.w && h == img.h) img else TexDb.Image(w, h, Pixels.resize(img.px, img.w, img.h, w, h))
   }
 
-  /** Returns true when the texture was added, false when replaced. */
   /**
+   * Returns true when the texture was added, false when replaced.
    * [like]: entry a new texture inherits attributes from. maxSize < 0 limits the texture to the size of the one it
-   * replaces (or of [like]), so a retexture never makes the game heavier.
+   * replaces (or of [like]), so a retexture never makes the game heavier. Unless chosen explicitly, format, mips,
+   * alphamode and the other attributes stay those of the replaced texture, else of the PC texture [pc].
    */
-  private fun importOne(d: TexDb, img0: TexDb.Image, name: String, o: ImportOptions, srcCrc: Int, like: TexDb.Entry? = null, exact: Boolean = false): Boolean {
+  private fun importOne(d: TexDb, img0: TexDb.Image, name: String, o: ImportOptions, srcCrc: Int, like: TexDb.Entry? = null, exact: Boolean = false, pc: Rw.Tex? = null): Boolean {
     val alpha = Pixels.hasAlpha(img0.px)
-    val fmt = if (o.format == "auto") (if (alpha) TexDb.Format.DXT5 else TexDb.Format.DXT1) else TexDb.Format.entries.first { it.label == o.format }
-    val dxt = fmt == TexDb.Format.DXT1 || fmt == TexDb.Format.DXT5
     val replaced = (if (exact) d.exact(name)?.let { Retex.resolve(d, it.name) } else Retex.resolve(d, name)) ?: like
+    val fmt = if (o.format == "auto") TexDb.formatFor(replaced?.format ?: pc?.format, img0.px) else TexDb.Format.entries.first { it.label == o.format }
+    val dxt = fmt == TexDb.Format.DXT1 || fmt == TexDb.Format.DXT5
+    val mips = o.mips && (replaced?.mips ?: pc?.mips ?: true)
     val limit = if (o.maxSize >= 0) o.maxSize else replaced?.let { maxOf(it.width, it.height) } ?: 0
     val img = fitSize(img0, limit, o.pot, dxt)
     // Replacing keeps the old texture's attributes; only explicit choices override them.
     val oldAttrs = (replaced ?: d.find(name))?.attrs() ?: emptyMap()
     val attrs = LinkedHashMap<String, String>()
-    attrs["alphamode"] = when {
-      o.alphamode != "auto" -> o.alphamode
-      !alpha -> "0"
-      else -> oldAttrs["alphamode"]?.takeIf { it != "0" } ?: "2"
-    }
+    attrs["alphamode"] = if (o.alphamode != "auto") o.alphamode else oldAttrs["alphamode"]?.takeIf { it != "0" } ?: if (alpha) "2" else "0"
     if (o.camnorm) attrs["camnorm"] = "1"
     if (o.streammode) attrs["streammode"] = "1"
     o.extra.split(' ').filter { it.contains('=') }.forEach { attrs[it.substringBefore('=')] = it.substringAfter('=') }
-    return d.put(name, img, TexDb.PutOptions(fmt, o.mips, o.rle, attrs, like = like, exact = exact), srcCrc)
+    return d.put(name, img, TexDb.PutOptions(fmt, mips, o.rle, attrs, like = like, exact = exact), srcCrc)
   }
 
   private fun fileCrc(f: File): Int {
@@ -449,7 +447,7 @@ object Gta {
       val x = db(texdb)
       synchronized(x) {
         backupTexdb(x)
-        try { for (t in r.textures) importOne(x, TexDb.Image(t.w, t.h, t.px), t.name, o, 0) } finally { x.commit() }
+        try { for (t in r.textures) importOne(x, TexDb.Image(t.w, t.h, t.px), t.name, o, 0, pc = t) } finally { x.commit() }
       }
     }
     val imgAdded = ArrayList<String>()
@@ -548,7 +546,7 @@ object Gta {
         // A TXD can hold the same name twice; the first one counts, as in the plan.
         for (w in byItem["${txd.lowercase()}/${t.name.lowercase()}"].orEmpty()) if (w in pending) synchronized(w.db) {
           try {
-            importOne(w.db, TexDb.Image(t.w, t.h, t.px), w.target, o, 0, w.like, exact = true)
+            importOne(w.db, TexDb.Image(t.w, t.h, t.px), w.target, o, 0, w.like, exact = true, pc = t)
             pending -= w
             written++
           } catch (e: Exception) { failed += "${t.name} ($txd): ${e.message}" }

@@ -108,6 +108,11 @@ fun synthetic(out: File) {
   check(r.textures.size == 3 && r.unused == listOf("shared.txd: junk"))
   check(Rw.dffTextures(c2.dff) == setOf(c2.renamed["body"], c2.renamed["glass2"]))
   check(r.textures.all { it.name.startsWith("mod_") && it.name.length == 10 })
+  check(r.textures.all { it.format == TexDb.Format.RGBA8888 && !it.mips }) { "PC format and mips carried over" }
+  val soft = IntArray(16) { 0x80FFFFFF.toInt() }; val cut = IntArray(16) { if (it % 2 == 0) 0 else -1 }; val solid = IntArray(16) { -1 }
+  check(TexDb.formatFor(TexDb.Format.DXT1, cut) == TexDb.Format.DXT1 && TexDb.formatFor(TexDb.Format.DXT1, soft) == TexDb.Format.DXT5)
+  check(TexDb.formatFor(TexDb.Format.RGB565, cut) == TexDb.Format.RGBA4444 && TexDb.formatFor(TexDb.Format.RGBA8888, solid) == TexDb.Format.RGBA8888)
+  check(TexDb.formatFor(null, solid) == TexDb.Format.DXT1 && TexDb.formatFor(null, cut) == TexDb.Format.DXT5)
   println("synthetic adaptation: ok")
 
   // Retexture by the game's rules: "<name>_<txd>" counts only with hassibling=1 on the plain entry, names are case-sensitive.

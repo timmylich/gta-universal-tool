@@ -271,6 +271,21 @@ class TexDb(val dir: File, val name: String) {
     fun list(texdb: File): List<String> =
       texdb.listFiles()?.filter { File(it, "${it.name}.txt").exists() && File(it, "${it.name}.dxt.toc").exists() }?.map { it.name }?.sorted() ?: emptyList()
 
+    /**
+     * Format for a new picture that takes the place of one stored as [keep] (or a PC texture of that format): the same,
+     * unless the picture has alpha the format cannot hold. Null [keep]: DXT5 with alpha, DXT1 without.
+     */
+    fun formatFor(keep: Format?, px: IntArray): Format {
+      val alpha = Pixels.hasAlpha(px)
+      return when {
+        keep == null -> if (alpha) Format.DXT5 else Format.DXT1
+        keep == Format.RGB565 && alpha -> Format.RGBA4444
+        // DXT1 holds only on/off alpha.
+        keep == Format.DXT1 && px.any { (it ushr 24) in 1..254 } -> Format.DXT5
+        else -> keep
+      }
+    }
+
     fun crc(b: ByteArray): Int = CRC32().also { it.update(b) }.value.toInt()
 
     private fun mipBytes(fmt: Format, w: Int, h: Int) = when (fmt) {

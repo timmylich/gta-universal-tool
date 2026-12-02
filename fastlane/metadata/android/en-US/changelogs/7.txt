@@ -1,0 +1,1 @@
+Adapting from PC keeps the texture properties: format (DXT1, DXT5, RGBA8888...), mip levels, alphamode, camnorm and other attributes of the replaced texture, or the format of the PC texture for new ones.

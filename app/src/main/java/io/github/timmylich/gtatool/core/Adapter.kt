@@ -64,7 +64,7 @@ object Adapter {
           val t = index[di].getValue(tex.lowercase())
           val same = byContent.getOrPut(t.px.contentHashCode()) { ArrayList() }
           same.firstOrNull { it.w == t.w && it.h == t.h && it.px.contentEquals(t.px) }?.name
-            ?: randomName(prefix, busy).also { busy += it.lowercase(); Rw.Tex(it, "", t.w, t.h, t.px).let { x -> same += x; out += x } }
+            ?: randomName(prefix, busy).also { busy += it.lowercase(); Rw.Tex(it, "", t.w, t.h, t.px, t.format, t.mips).let { x -> same += x; out += x } }
         }
         renamed[tex] = n
       }

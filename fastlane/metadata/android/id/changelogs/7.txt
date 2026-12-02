@@ -1,0 +1,1 @@
+Adaptasi dari PC mempertahankan properti tekstur: format (DXT1, DXT5, RGBA8888...), level mip, alphamode, camnorm, dan atribut lain dari tekstur yang diganti, atau format tekstur PC untuk tekstur baru.

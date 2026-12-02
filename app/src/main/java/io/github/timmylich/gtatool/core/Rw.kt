@@ -161,7 +161,8 @@ object Rw {
 
   // ---- TXD (PC, D3D8/D3D9) ----
 
-  class Tex(val name: String, val mask: String, val w: Int, val h: Int, val px: IntArray)
+  /** [format]: the mobile format closest to the PC one without loss (null: palette, 1555); [mips]: the PC texture has mip levels. */
+  class Tex(val name: String, val mask: String, val w: Int, val h: Int, val px: IntArray, val format: TexDb.Format? = null, val mips: Boolean = false)
 
   /**
    * Reads PC TXD textures (top mip level) as ARGB. Unsupported formats are skipped.
@@ -188,7 +189,8 @@ object Rw {
     val fourcc = b.int
     val w = b.short.toInt() and 0xffff; val h = b.short.toInt() and 0xffff
     val depth = b.get().toInt() and 255
-    b.get(); b.get()
+    val levels = b.get().toInt() and 255
+    b.get()
     val comp = b.get().toInt() and 255
     val pal8 = raster and 0x2000 != 0; val pal4 = raster and 0x4000 != 0
     var palette: IntArray? = null
@@ -199,15 +201,26 @@ object Rw {
     val size = b.int
     val p = b.position()
     if (size <= 0 || p + size > d.size || depth == 0) return null
-    if (!decode) return Tex(name, mask, w, h, IntArray(0))
+    val dxt = when {
+      platform == 9 && fourcc == 0x31545844 || platform == 8 && comp == 1 -> 1
+      platform == 9 && fourcc == 0x33545844 || platform == 8 && comp == 3 -> 3
+      platform == 9 && fourcc == 0x35545844 || platform == 8 && comp == 5 -> 5
+      else -> 0
+    }
+    val format = when {
+      palette != null -> null
+      dxt == 1 -> TexDb.Format.DXT1
+      dxt != 0 -> TexDb.Format.DXT5
+      else -> when (raster and 0x0f00) { 0x0500, 0x0600 -> TexDb.Format.RGBA8888; 0x0200 -> TexDb.Format.RGB565; 0x0300 -> TexDb.Format.RGBA4444; else -> null }
+    }
+    val mips = levels > 1 || raster and 0x9000 != 0 // MIPMAP / AUTOMIPMAP
+    if (!decode) return Tex(name, mask, w, h, IntArray(0), format, mips)
     val px: IntArray = when {
       palette != null -> IntArray(w * h) { i ->
         val idx = if (pal8) d[p + i].toInt() and 255 else ((d[p + i / 2].toInt() shr ((i % 2) * 4)) and 15)
         palette[idx]
       }
-      platform == 9 && fourcc == 0x31545844 || platform == 8 && comp == 1 -> Pixels.decodeDxt(d, p, w, h, 1)
-      platform == 9 && fourcc == 0x33545844 || platform == 8 && comp == 3 -> Pixels.decodeDxt(d, p, w, h, 3)
-      platform == 9 && fourcc == 0x35545844 || platform == 8 && comp == 5 -> Pixels.decodeDxt(d, p, w, h, 5)
+      dxt != 0 -> Pixels.decodeDxt(d, p, w, h, dxt)
       else -> {
         // Uncompressed D3D formats are stored as BGRA/16-bit little-endian.
         val fmt = raster and 0x0f00
@@ -230,6 +243,6 @@ object Rw {
         }
       }
     }
-    return Tex(name, mask, w, h, px)
+    return Tex(name, mask, w, h, px, format, mips)
   }
 }
